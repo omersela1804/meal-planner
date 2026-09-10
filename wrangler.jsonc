@@ -1,0 +1,14 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "meal-planner",
+  "main": "worker.js",
+  "compatibility_date": "2026-09-08",
+  "observability": {
+    "enabled": true
+  },
+  "assets": {
+    "directory": "./meal-planner",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  }
+}
