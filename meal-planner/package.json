@@ -1,0 +1,13 @@
+{
+  "name": "family-meal-planner",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler pages dev . --kv=MEAL_PLANNER",
+    "deploy": "wrangler pages deploy ."
+  },
+  "devDependencies": {
+    "wrangler": "^4.35.0"
+  }
+}
