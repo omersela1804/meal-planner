@@ -6,6 +6,12 @@
   "observability": {
     "enabled": true
   },
+  "kv_namespaces": [
+    {
+      "binding": "MEAL_PLANNER",
+      "id": "dbcadc2d3de343379007d2d879213318"
+    }
+  ],
   "assets": {
     "directory": "./meal-planner",
     "binding": "ASSETS",
