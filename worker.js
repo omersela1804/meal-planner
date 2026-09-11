@@ -15,6 +15,18 @@ const json = (body, status = 200) => Response.json(body, { status, headers: { "c
 
 const escapeHtml = value => String(value).replace(/[&<>'"]/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[char])
 
+async function hashPin(pin) {
+  const data = new TextEncoder().encode(String(pin))
+  const digest = await crypto.subtle.digest("SHA-256", data)
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("")
+}
+
+async function verifyParentPin(env, pin) {
+  const savedHash = await env.MEAL_PLANNER.get("parent-pin-hash")
+  if (savedHash) return await hashPin(pin) === savedHash
+  return String(pin) === String(env.PARENT_PIN || "2468")
+}
+
 async function sendEmail(env, selection) {
   if (!env.RESEND_API_KEY || !env.PARENT_EMAIL) return
   const mealName = selection.meal === "morning" ? "ארוחת עשר" : "ארוחת צהריים"
@@ -39,11 +51,20 @@ async function handleApi(request, env, ctx, pathname) {
 
   if (request.method === "GET" && !action) return json(state)
 
-  const parentPin = env.PARENT_PIN || "2468"
-  if (action === "verify" && request.method === "POST") return request.headers.get("x-parent-pin") === parentPin ? json({ ok: true }) : json({ error: "קוד שגוי" }, 401)
+  const providedPin = request.headers.get("x-parent-pin") || ""
+  if (action === "verify" && request.method === "POST") return await verifyParentPin(env, providedPin) ? json({ ok: true }) : json({ error: "קוד שגוי" }, 401)
+
+  if (action === "pin" && request.method === "POST") {
+    if (!await verifyParentPin(env, providedPin)) return json({ error: "אין הרשאה" }, 401)
+    const body = await request.json()
+    const newPin = String(body.newPin || "").trim()
+    if (!/^\d{4,8}$/.test(newPin)) return json({ error: "הקוד חייב להכיל 4 עד 8 ספרות" }, 400)
+    await env.MEAL_PLANNER.put("parent-pin-hash", await hashPin(newPin))
+    return json({ ok: true })
+  }
 
   if (action === "inventory" && request.method === "POST") {
-    if (request.headers.get("x-parent-pin") !== parentPin) return json({ error: "אין הרשאה" }, 401)
+    if (!await verifyParentPin(env, providedPin)) return json({ error: "אין הרשאה" }, 401)
     const body = await request.json()
     state.inventory = body.inventory
     await env.MEAL_PLANNER.put("state", JSON.stringify(state))
