@@ -16,12 +16,14 @@ const labels = {
 
 const initialState = () => ({
   inventory: Object.fromEntries(Object.entries(defaults).map(([key, items]) => [key, items.map(name => ({ name, available: true }))])),
-  selections: { morning: null, lunch: null }
+  children: [{ id: "omer", name: "עומר" }],
+  selections: { omer: { morning: null, lunch: null } }
 })
 
 let state = initialState()
 let route = location.hash.replace("#", "") || "home"
 let parentUnlocked = sessionStorage.getItem("parentUnlocked") === "yes"
+let selectedChildId = localStorage.getItem("mealPlannerChildId") || "omer"
 let draft = { morning: {}, lunch: { lunch: [] }, notes: { morning: "", lunch: "" } }
 let deferredInstallPrompt = null
 
@@ -41,10 +43,29 @@ function showToast(message) {
   showToast.timer = setTimeout(() => toast.classList.remove("show"), 2800)
 }
 
+function normalizeState(value) {
+  const next = value || initialState()
+  if (!Array.isArray(next.children) || !next.children.length) next.children = [{ id: "omer", name: "עומר" }]
+  if (next.selections?.morning !== undefined || next.selections?.lunch !== undefined) {
+    next.selections = { [next.children[0].id]: { morning: next.selections.morning || null, lunch: next.selections.lunch || null } }
+  }
+  if (!next.selections || typeof next.selections !== "object") next.selections = {}
+  next.children.forEach(child => {
+    if (!next.selections[child.id]) next.selections[child.id] = { morning: null, lunch: null }
+  })
+  if (!next.children.some(child => child.id === selectedChildId)) selectedChildId = next.children[0].id
+  localStorage.setItem("mealPlannerChildId", selectedChildId)
+  return next
+}
+
+function selectedChild() {
+  return state.children.find(child => child.id === selectedChildId) || state.children[0]
+}
+
 async function api(path = "", options = {}) {
   const response = await fetch(`/api${path}`, {
-    headers: { "content-type": "application/json", ...(options.headers || {}) },
-    ...options
+    ...options,
+    headers: { "content-type": "application/json", ...(options.headers || {}) }
   })
   if (!response.ok) {
     const error = new Error((await response.json().catch(() => ({}))).error || "שגיאת תקשורת")
@@ -56,10 +77,10 @@ async function api(path = "", options = {}) {
 
 async function loadState() {
   try {
-    state = await api()
+    state = normalizeState(await api())
     localStorage.setItem("mealPlannerState", JSON.stringify(state))
   } catch {
-    state = JSON.parse(localStorage.getItem("mealPlannerState") || "null") || initialState()
+    state = normalizeState(JSON.parse(localStorage.getItem("mealPlannerState") || "null") || initialState())
   }
   render()
 }
@@ -86,6 +107,11 @@ function homeView() {
       </div>
       <div class="hero-art"><div class="plate">😋</div></div>
     </section>
+    <section class="panel" style="margin-top:22px">
+      <h3>מי בוחר עכשיו?</h3>
+      <p class="panel-subtitle">לחצו על שם הילד לפני בחירת הארוחה.</p>
+      <div class="choices">${state.children.map(child => `<button class="choice ${child.id === selectedChildId ? "selected" : ""}" data-select-child="${escapeHtml(child.id)}">${escapeHtml(child.name)}</button>`).join("")}</div>
+    </section>
     <section class="meal-grid">
       <article class="meal-card morning">
         <h3>ארוחת עשר</h3>
@@ -111,11 +137,12 @@ function choiceGroup(category, meal) {
 
 function mealView(meal) {
   const isMorning = meal === "morning"
+  const child = selectedChild()
   const categories = isMorning ? ["carbs", "spreads", "vegetables", "fruits"] : ["lunch"]
   const count = Object.values(draft[meal]).flat().length
   return `
     <div class="page-heading">
-      <div><p class="eyebrow">בחירת הילד</p><h2>${isMorning ? "ארוחת עשר" : "ארוחת צהריים"}</h2><p>אפשר לבחור כמה דברים. כל לחיצה מוסיפה או מסירה בחירה.</p></div>
+      <div><p class="eyebrow">הבחירה של ${escapeHtml(child.name)}</p><h2>${isMorning ? "ארוחת עשר" : "ארוחת צהריים"}</h2><p>אפשר לבחור כמה דברים. כל לחיצה מוסיפה או מסירה בחירה.</p></div>
       <span class="status-pill">${isMorning ? "לבית הספר" : "אחרי הלימודים"}</span>
     </div>
     ${categories.map(category => `<section class="category"><h3 class="category-title"><span>${labels[category][1]}</span>${labels[category][0]}</h3>${choiceGroup(category, meal)}</section>`).join("")}
@@ -146,13 +173,25 @@ function inventoryGroup(category) {
   </div>`
 }
 
+function childSelectionsView(child) {
+  const selections = state.selections[child.id] || { morning: null, lunch: null }
+  return `<div style="margin-top:18px"><h3>${escapeHtml(child.name)}</h3>${formatSelection(selections.morning, "morning")}${formatSelection(selections.lunch, "lunch")}</div>`
+}
+
 function parentView() {
   if (!parentUnlocked) return `<section class="panel" style="max-width:520px;margin:auto;text-align:center"><div style="font-size:54px">🔒</div><h2>אזור ההורה</h2><p class="panel-subtitle">הכניסה מוגנת בקוד ההורה שהוגדר באתר.</p><button class="primary-button" id="unlock-parent">כניסה עם קוד</button></section>`
   return `
     <div class="page-heading"><div><p class="eyebrow">אזור ההורה</p><h2>לוח המשפחה</h2><p>כאן רואים מה נבחר ומעדכנים מה יש בבית.</p></div><button class="danger-button" id="lock-parent">נעילה</button></div>
     <section class="parent-grid">
-      <article class="panel"><h3>הבחירות האחרונות</h3><p class="panel-subtitle">המסך מתעדכן אוטומטית בכל פתיחה.</p>${formatSelection(state.selections.morning, "morning")}${formatSelection(state.selections.lunch, "lunch")}</article>
+      <article class="panel"><h3>הבחירות האחרונות</h3><p class="panel-subtitle">הבחירות מוצגות בנפרד לכל ילד.</p>${state.children.map(childSelectionsView).join("")}</article>
       <article class="panel"><h3>מה יש בבית?</h3><p class="panel-subtitle">לחצו על רכיב כדי לסמן שיש או שאין בבית. × מוחק אותו מהרשימה.</p>${Object.keys(labels).map(inventoryGroup).join("")}</article>
+    </section>
+    <section class="panel" style="max-width:540px;margin-top:20px">
+      <h3>ניהול ילדים</h3>
+      <p class="panel-subtitle">הוסיפו ילד נוסף או מחקו ילד שאינו משתמש באפליקציה.</p>
+      <div class="inventory-items">${state.children.map(child => `<span class="inventory-chip"><button type="button" data-delete-child="${escapeHtml(child.id)}" aria-label="מחיקת ${escapeHtml(child.name)}">×</button><span>${escapeHtml(child.name)}</span></span>`).join("")}</div>
+      <form class="add-row" id="add-child-form"><input class="text-input" name="childName" maxlength="30" placeholder="שם הילד" required><button type="submit">הוספה</button></form>
+      <p class="error hidden" id="children-error"></p>
     </section>
     <section class="panel" style="max-width:540px;margin-top:20px">
       <h3>שינוי קוד ההורה</h3>
@@ -186,9 +225,24 @@ async function persistInventory() {
   render()
 }
 
+async function persistChildren() {
+  saveLocal()
+  const pin = sessionStorage.getItem("parentPin") || ""
+  try {
+    state = normalizeState(await api("/children", { method: "POST", headers: { "x-parent-pin": pin }, body: JSON.stringify({ children: state.children }) }))
+    saveLocal()
+    showToast("רשימת הילדים נשמרה ✓")
+  } catch (error) {
+    showToast(error.status === 401 ? "יש לצאת ולהיכנס מחדש לאזור ההורה" : "לא ניתן היה לשמור את רשימת הילדים")
+  }
+  render()
+}
+
 async function saveMeal(meal) {
-  const payload = { meal, items: draft[meal], note: draft.notes[meal], savedAt: new Date().toISOString() }
-  state.selections[meal] = payload
+  const child = selectedChild()
+  const payload = { childId: child.id, meal, items: draft[meal], note: draft.notes[meal], savedAt: new Date().toISOString() }
+  if (!state.selections[child.id]) state.selections[child.id] = { morning: null, lunch: null }
+  state.selections[child.id][meal] = payload
   saveLocal()
   try {
     state = await api("/selection", { method: "POST", body: JSON.stringify(payload) })
@@ -205,6 +259,14 @@ async function saveMeal(meal) {
 document.addEventListener("click", async event => {
   const go = event.target.closest("[data-go], [data-route]")
   if (go) return navigate(go.dataset.go || go.dataset.route)
+  const childButton = event.target.closest("[data-select-child]")
+  if (childButton) {
+    selectedChildId = childButton.dataset.selectChild
+    localStorage.setItem("mealPlannerChildId", selectedChildId)
+    draft = { morning: {}, lunch: { lunch: [] }, notes: { morning: "", lunch: "" } }
+    showToast(`עכשיו בוחרים עבור ${selectedChild().name}`)
+    return render()
+  }
   const choice = event.target.closest("[data-choice]")
   if (choice) {
     const { choice: category, meal, value } = choice.dataset
@@ -224,6 +286,16 @@ document.addEventListener("click", async event => {
   if (toggle) { state.inventory[toggle.dataset.toggle][Number(toggle.dataset.index)].available = !state.inventory[toggle.dataset.toggle][Number(toggle.dataset.index)].available; await persistInventory() }
   const remove = event.target.closest("[data-delete]")
   if (remove) { state.inventory[remove.dataset.delete].splice(Number(remove.dataset.index), 1); await persistInventory() }
+  const deleteChild = event.target.closest("[data-delete-child]")
+  if (deleteChild) {
+    if (state.children.length === 1) return showToast("חייב להישאר לפחות ילד אחד")
+    const childId = deleteChild.dataset.deleteChild
+    state.children = state.children.filter(child => child.id !== childId)
+    delete state.selections[childId]
+    if (selectedChildId === childId) selectedChildId = state.children[0].id
+    localStorage.setItem("mealPlannerChildId", selectedChildId)
+    await persistChildren()
+  }
 })
 
 document.addEventListener("submit", async event => {
@@ -264,6 +336,23 @@ document.addEventListener("submit", async event => {
       errorElement.textContent = error.status === 401 ? "יש לצאת ולהיכנס מחדש לאזור ההורה" : error.message
       errorElement.classList.remove("hidden")
     }
+    return
+  }
+  if (event.target.id === "add-child-form") {
+    const input = event.target.querySelector('input[name="childName"]')
+    const name = input.value.trim()
+    const errorElement = document.querySelector("#children-error")
+    if (state.children.some(child => child.name.toLowerCase() === name.toLowerCase())) {
+      errorElement.textContent = "כבר קיים ילד בשם הזה"
+      return errorElement.classList.remove("hidden")
+    }
+    const id = crypto.randomUUID ? crypto.randomUUID() : `child-${Date.now()}`
+    state.children.push({ id, name })
+    state.selections[id] = { morning: null, lunch: null }
+    selectedChildId = id
+    localStorage.setItem("mealPlannerChildId", id)
+    input.value = ""
+    await persistChildren()
     return
   }
   const category = event.target.dataset.addForm
