@@ -9,12 +9,14 @@ const defaults = {
 const initialState = () => ({
   inventory: Object.fromEntries(Object.entries(defaults).map(([key, items]) => [key, items.map(name => ({ name, available: true }))])),
   children: [{ id: "omer", name: "עומר" }],
+  parents: [{ id: "parent-1", name: "הורה 1" }],
   selections: { omer: { morning: null, lunch: null } }
 })
 
 function normalizeState(value) {
   const state = value || initialState()
   if (!Array.isArray(state.children) || !state.children.length) state.children = [{ id: "omer", name: "עומר" }]
+  if (!Array.isArray(state.parents) || !state.parents.length) state.parents = [{ id: "parent-1", name: "הורה 1" }]
   if (state.selections?.morning !== undefined || state.selections?.lunch !== undefined) {
     state.selections = { [state.children[0].id]: { morning: state.selections.morning || null, lunch: state.selections.lunch || null } }
   }
@@ -35,9 +37,15 @@ async function hashPin(pin) {
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("")
 }
 
-async function verifyParentPin(env, pin) {
-  const savedHash = await env.MEAL_PLANNER.get("parent-pin-hash")
+async function verifyParentPin(env, state, parentId, pin) {
+  const parent = state.parents.find(item => item.id === parentId)
+  if (!parent) return false
+  const savedHash = await env.MEAL_PLANNER.get(`parent-pin-hash:${parentId}`)
   if (savedHash) return await hashPin(pin) === savedHash
+  // הורים שנוצרו בגרסה הישנה מתחילים עם הקוד המשותף הישן,
+  // ויקבלו מפתח אישי ברגע שישנו את הקוד באזור ההורה.
+  const legacyHash = await env.MEAL_PLANNER.get("parent-pin-hash")
+  if (legacyHash) return await hashPin(pin) === legacyHash
   return String(pin) === String(env.PARENT_PIN || "2468")
 }
 
@@ -65,20 +73,22 @@ async function handleApi(request, env, ctx, pathname) {
 
   if (request.method === "GET" && !action) return json(state)
 
+  const providedParentId = request.headers.get("x-parent-id") || ""
   const providedPin = request.headers.get("x-parent-pin") || ""
-  if (action === "verify" && request.method === "POST") return await verifyParentPin(env, providedPin) ? json({ ok: true }) : json({ error: "קוד שגוי" }, 401)
+  const isAuthorized = () => verifyParentPin(env, state, providedParentId, providedPin)
+  if (action === "verify" && request.method === "POST") return await isAuthorized() ? json({ ok: true }) : json({ error: "שם הורה או קוד שגויים" }, 401)
 
   if (action === "pin" && request.method === "POST") {
-    if (!await verifyParentPin(env, providedPin)) return json({ error: "אין הרשאה" }, 401)
+    if (!await isAuthorized()) return json({ error: "אין הרשאה" }, 401)
     const body = await request.json()
     const newPin = String(body.newPin || "").trim()
     if (!/^\d{4,8}$/.test(newPin)) return json({ error: "הקוד חייב להכיל 4 עד 8 ספרות" }, 400)
-    await env.MEAL_PLANNER.put("parent-pin-hash", await hashPin(newPin))
+    await env.MEAL_PLANNER.put(`parent-pin-hash:${providedParentId}`, await hashPin(newPin))
     return json({ ok: true })
   }
 
   if (action === "inventory" && request.method === "POST") {
-    if (!await verifyParentPin(env, providedPin)) return json({ error: "אין הרשאה" }, 401)
+    if (!await isAuthorized()) return json({ error: "אין הרשאה" }, 401)
     const body = await request.json()
     state.inventory = body.inventory
     await env.MEAL_PLANNER.put("state", JSON.stringify(state))
@@ -86,7 +96,7 @@ async function handleApi(request, env, ctx, pathname) {
   }
 
   if (action === "children" && request.method === "POST") {
-    if (!await verifyParentPin(env, providedPin)) return json({ error: "אין הרשאה" }, 401)
+    if (!await isAuthorized()) return json({ error: "אין הרשאה" }, 401)
     const body = await request.json()
     if (!Array.isArray(body.children) || !body.children.length || body.children.length > 20) return json({ error: "רשימת ילדים לא תקינה" }, 400)
     const children = body.children.map(child => ({ id: String(child.id || "").slice(0, 80), name: String(child.name || "").trim().slice(0, 30) })).filter(child => child.id && child.name)
@@ -96,6 +106,48 @@ async function handleApi(request, env, ctx, pathname) {
     state.children = children
     state.selections = nextSelections
     await env.MEAL_PLANNER.put("state", JSON.stringify(state))
+    return json(state)
+  }
+
+  if (action === "parents/add" && request.method === "POST") {
+    if (!await isAuthorized()) return json({ error: "אין הרשאה" }, 401)
+    const body = await request.json()
+    const name = String(body.name || "").trim().slice(0, 30)
+    const pin = String(body.pin || "").trim()
+    if (!name) return json({ error: "יש להזין שם להורה" }, 400)
+    if (!/^\d{4,8}$/.test(pin)) return json({ error: "הקוד חייב להכיל 4 עד 8 ספרות" }, 400)
+    if (state.parents.length >= 20) return json({ error: "לא ניתן להוסיף יותר מ-20 הורים" }, 400)
+    if (state.parents.some(parent => parent.name.toLowerCase() === name.toLowerCase())) return json({ error: "כבר קיים הורה בשם הזה" }, 400)
+    const parent = { id: crypto.randomUUID(), name }
+    await env.MEAL_PLANNER.put(`parent-pin-hash:${parent.id}`, await hashPin(pin))
+    state.parents.push(parent)
+    await env.MEAL_PLANNER.put("state", JSON.stringify(state))
+    return json(state)
+  }
+
+  if (action === "parents/rename" && request.method === "POST") {
+    if (!await isAuthorized()) return json({ error: "אין הרשאה" }, 401)
+    const body = await request.json()
+    const parentId = String(body.parentId || "")
+    const name = String(body.name || "").trim().slice(0, 30)
+    if (parentId !== providedParentId) return json({ error: "ניתן לשנות רק את שם ההורה הפעיל" }, 403)
+    if (!name) return json({ error: "יש להזין שם להורה" }, 400)
+    if (state.parents.some(parent => parent.id !== parentId && parent.name.toLowerCase() === name.toLowerCase())) return json({ error: "כבר קיים הורה בשם הזה" }, 400)
+    state.parents = state.parents.map(parent => parent.id === parentId ? { ...parent, name } : parent)
+    await env.MEAL_PLANNER.put("state", JSON.stringify(state))
+    return json(state)
+  }
+
+  if (action === "parents/delete" && request.method === "POST") {
+    if (!await isAuthorized()) return json({ error: "אין הרשאה" }, 401)
+    const body = await request.json()
+    const parentId = String(body.parentId || "")
+    if (state.parents.length === 1) return json({ error: "חייב להישאר לפחות הורה אחד" }, 400)
+    if (parentId === providedParentId) return json({ error: "לא ניתן למחוק את ההורה הפעיל" }, 400)
+    if (!state.parents.some(parent => parent.id === parentId)) return json({ error: "ההורה לא נמצא" }, 404)
+    state.parents = state.parents.filter(parent => parent.id !== parentId)
+    await env.MEAL_PLANNER.put("state", JSON.stringify(state))
+    await env.MEAL_PLANNER.delete(`parent-pin-hash:${parentId}`)
     return json(state)
   }
 

@@ -17,6 +17,7 @@ const labels = {
 const initialState = () => ({
   inventory: Object.fromEntries(Object.entries(defaults).map(([key, items]) => [key, items.map(name => ({ name, available: true }))])),
   children: [{ id: "omer", name: "עומר" }],
+  parents: [{ id: "parent-1", name: "הורה 1" }],
   selections: { omer: { morning: null, lunch: null } }
 })
 
@@ -24,6 +25,7 @@ let state = initialState()
 let route = location.hash.replace("#", "") || "home"
 let parentUnlocked = sessionStorage.getItem("parentUnlocked") === "yes"
 let selectedChildId = localStorage.getItem("mealPlannerChildId") || "omer"
+let selectedParentId = sessionStorage.getItem("mealPlannerParentId") || "parent-1"
 let draft = { morning: {}, lunch: { lunch: [] }, notes: { morning: "", lunch: "" } }
 let deferredInstallPrompt = null
 
@@ -46,6 +48,7 @@ function showToast(message) {
 function normalizeState(value) {
   const next = value || initialState()
   if (!Array.isArray(next.children) || !next.children.length) next.children = [{ id: "omer", name: "עומר" }]
+  if (!Array.isArray(next.parents) || !next.parents.length) next.parents = [{ id: "parent-1", name: "הורה 1" }]
   if (next.selections?.morning !== undefined || next.selections?.lunch !== undefined) {
     next.selections = { [next.children[0].id]: { morning: next.selections.morning || null, lunch: next.selections.lunch || null } }
   }
@@ -54,12 +57,25 @@ function normalizeState(value) {
     if (!next.selections[child.id]) next.selections[child.id] = { morning: null, lunch: null }
   })
   if (!next.children.some(child => child.id === selectedChildId)) selectedChildId = next.children[0].id
+  if (!next.parents.some(parent => parent.id === selectedParentId)) selectedParentId = next.parents[0].id
   localStorage.setItem("mealPlannerChildId", selectedChildId)
+  sessionStorage.setItem("mealPlannerParentId", selectedParentId)
   return next
 }
 
 function selectedChild() {
   return state.children.find(child => child.id === selectedChildId) || state.children[0]
+}
+
+function selectedParent() {
+  return state.parents.find(parent => parent.id === selectedParentId) || state.parents[0]
+}
+
+function parentAuthHeaders() {
+  return {
+    "x-parent-id": selectedParentId,
+    "x-parent-pin": sessionStorage.getItem("parentPin") || ""
+  }
 }
 
 async function api(path = "", options = {}) {
@@ -180,8 +196,14 @@ function childSelectionsView(child) {
 
 function parentView() {
   if (!parentUnlocked) return `<section class="panel" style="max-width:520px;margin:auto;text-align:center"><div style="font-size:54px">🔒</div><h2>אזור ההורה</h2><p class="panel-subtitle">הכניסה מוגנת בקוד ההורה שהוגדר באתר.</p><button class="primary-button" id="unlock-parent">כניסה עם קוד</button></section>`
+  const parent = selectedParent()
   return `
-    <div class="page-heading"><div><p class="eyebrow">אזור ההורה</p><h2>לוח המשפחה</h2><p>כאן רואים מה נבחר ומעדכנים מה יש בבית.</p></div><button class="danger-button" id="lock-parent">נעילה</button></div>
+    <div class="page-heading"><div><p class="eyebrow">אזור ההורה</p><h2>שלום ${escapeHtml(parent.name)}</h2><p>כאן רואים מה נבחר ומעדכנים מה יש בבית.</p></div><button class="danger-button" id="lock-parent">נעילה</button></div>
+    <section class="panel" style="margin-bottom:20px">
+      <h3>הורה פעיל: ${escapeHtml(parent.name)}</h3>
+      <p class="panel-subtitle">לכל הורה יש קוד אישי משלו.</p>
+      <button class="secondary-button" id="switch-parent" type="button">החלפת הורה</button>
+    </section>
     <section class="parent-grid">
       <article class="panel"><h3>הבחירות האחרונות</h3><p class="panel-subtitle">הבחירות מוצגות בנפרד לכל ילד.</p>${state.children.map(childSelectionsView).join("")}</article>
       <article class="panel"><h3>מה יש בבית?</h3><p class="panel-subtitle">לחצו על רכיב כדי לסמן שיש או שאין בבית. × מוחק אותו מהרשימה.</p>${Object.keys(labels).map(inventoryGroup).join("")}</article>
@@ -194,8 +216,16 @@ function parentView() {
       <p class="error hidden" id="children-error"></p>
     </section>
     <section class="panel" style="max-width:540px;margin-top:20px">
+      <h3>ניהול הורים</h3>
+      <p class="panel-subtitle">לכל הורה יש שם וקוד אישי. כדי למחוק את ההורה הפעיל, התחברו קודם כהורה אחר.</p>
+      <div class="inventory-items">${state.parents.map(item => `<span class="inventory-chip">${item.id === selectedParentId ? `<span>✓</span>` : `<button type="button" data-delete-parent="${escapeHtml(item.id)}" aria-label="מחיקת ${escapeHtml(item.name)}">×</button>`}<span>${escapeHtml(item.name)}</span></span>`).join("")}</div>
+      <form id="rename-parent-form" style="margin-top:14px"><label for="rename-parent-name">שינוי השם שלי</label><div class="add-row"><input class="text-input" id="rename-parent-name" name="parentName" maxlength="30" value="${escapeHtml(parent.name)}" required><button type="submit">שינוי שם</button></div></form>
+      <form id="add-parent-form" style="margin-top:18px"><label for="new-parent-name">הוספת הורה</label><input class="text-input" id="new-parent-name" name="parentName" maxlength="30" placeholder="שם ההורה החדש" required style="margin-top:8px"><input class="text-input" name="parentPin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" placeholder="קוד אישי חדש" required style="margin-top:10px"><input class="text-input" name="confirmParentPin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" placeholder="הקלדת הקוד שוב" required style="margin-top:10px"><button class="primary-button" type="submit" style="margin-top:12px">הוספת הורה</button></form>
+      <p class="error hidden" id="parents-error"></p>
+    </section>
+    <section class="panel" style="max-width:540px;margin-top:20px">
       <h3>שינוי קוד ההורה</h3>
-      <p class="panel-subtitle">בחרו קוד חדש בן 4 עד 8 ספרות. לאחר השמירה משתמשים רק בקוד החדש.</p>
+      <p class="panel-subtitle">שינוי הקוד האישי של ${escapeHtml(parent.name)}. הקוד חייב להכיל 4 עד 8 ספרות.</p>
       <form id="change-pin-form">
         <input class="text-input" name="newPin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" placeholder="קוד חדש" required>
         <input class="text-input" name="confirmPin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" placeholder="הקלדת הקוד שוב" required style="margin-top:10px">
@@ -215,21 +245,19 @@ function render() {
 }
 
 function openPinModal() {
-  document.querySelector("#modal-root").innerHTML = `<div class="modal-backdrop"><form class="modal" id="pin-form"><h3>קוד הורה</h3><p class="panel-subtitle">הקלידו את הקוד שהוגדר ב־Cloudflare. במצב מקומי קוד ברירת המחדל הוא 2468.</p><input class="text-input" name="pin" inputmode="numeric" type="password" autocomplete="current-password" required autofocus><p class="error hidden" id="pin-error">הקוד אינו נכון</p><div class="button-row"><button class="primary-button">כניסה</button><button class="secondary-button" type="button" id="close-modal">ביטול</button></div></form></div>`
+  document.querySelector("#modal-root").innerHTML = `<div class="modal-backdrop"><form class="modal" id="pin-form"><h3>כניסת הורה</h3><p class="panel-subtitle">בחרו את שם ההורה והקלידו את הקוד האישי שלו.</p><label for="parent-login-select">שם ההורה</label><select class="text-input" id="parent-login-select" name="parentId" required>${state.parents.map(parent => `<option value="${escapeHtml(parent.id)}" ${parent.id === selectedParentId ? "selected" : ""}>${escapeHtml(parent.name)}</option>`).join("")}</select><label for="parent-login-pin" style="display:block;margin-top:12px">קוד אישי</label><input class="text-input" id="parent-login-pin" name="pin" inputmode="numeric" type="password" autocomplete="current-password" required autofocus><p class="error hidden" id="pin-error">השם או הקוד אינם נכונים</p><div class="button-row"><button class="primary-button">כניסה</button><button class="secondary-button" type="button" id="close-modal">ביטול</button></div></form></div>`
 }
 
 async function persistInventory() {
   saveLocal()
-  const pin = sessionStorage.getItem("parentPin") || ""
-  try { state = await api("/inventory", { method: "POST", headers: { "x-parent-pin": pin }, body: JSON.stringify({ inventory: state.inventory }) }) } catch { showToast("נשמר במכשיר הזה בלבד") }
+  try { state = normalizeState(await api("/inventory", { method: "POST", headers: parentAuthHeaders(), body: JSON.stringify({ inventory: state.inventory }) })) } catch { showToast("נשמר במכשיר הזה בלבד") }
   render()
 }
 
 async function persistChildren() {
   saveLocal()
-  const pin = sessionStorage.getItem("parentPin") || ""
   try {
-    state = normalizeState(await api("/children", { method: "POST", headers: { "x-parent-pin": pin }, body: JSON.stringify({ children: state.children }) }))
+    state = normalizeState(await api("/children", { method: "POST", headers: parentAuthHeaders(), body: JSON.stringify({ children: state.children }) }))
     saveLocal()
     showToast("רשימת הילדים נשמרה ✓")
   } catch (error) {
@@ -280,6 +308,12 @@ document.addEventListener("click", async event => {
     return saveMeal(event.target.dataset.meal)
   }
   if (event.target.id === "unlock-parent") return openPinModal()
+  if (event.target.id === "switch-parent") {
+    parentUnlocked = false
+    sessionStorage.removeItem("parentUnlocked")
+    sessionStorage.removeItem("parentPin")
+    return openPinModal()
+  }
   if (event.target.id === "close-modal" || event.target.classList.contains("modal-backdrop")) document.querySelector("#modal-root").innerHTML = ""
   if (event.target.id === "lock-parent") { parentUnlocked = false; sessionStorage.removeItem("parentUnlocked"); sessionStorage.removeItem("parentPin"); render() }
   const toggle = event.target.closest("[data-toggle]")
@@ -296,18 +330,35 @@ document.addEventListener("click", async event => {
     localStorage.setItem("mealPlannerChildId", selectedChildId)
     await persistChildren()
   }
+  const deleteParent = event.target.closest("[data-delete-parent]")
+  if (deleteParent) {
+    if (state.parents.length === 1) return showToast("חייב להישאר לפחות הורה אחד")
+    const parentId = deleteParent.dataset.deleteParent
+    try {
+      state = normalizeState(await api("/parents/delete", { method: "POST", headers: parentAuthHeaders(), body: JSON.stringify({ parentId }) }))
+      saveLocal()
+      showToast("ההורה נמחק ✓")
+      render()
+    } catch (error) {
+      showToast(error.status === 401 ? "יש לצאת ולהיכנס מחדש לאזור ההורה" : error.message)
+    }
+  }
 })
 
 document.addEventListener("submit", async event => {
   event.preventDefault()
   if (event.target.id === "pin-form") {
-    const pin = new FormData(event.target).get("pin")
+    const formData = new FormData(event.target)
+    const parentId = String(formData.get("parentId") || "")
+    const pin = String(formData.get("pin") || "")
     try {
-      await api("/verify", { method: "POST", headers: { "x-parent-pin": pin }, body: "{}" })
+      await api("/verify", { method: "POST", headers: { "x-parent-id": parentId, "x-parent-pin": pin }, body: "{}" })
     } catch (error) {
-      if (error.status === 401 || pin !== "2468") return document.querySelector("#pin-error").classList.remove("hidden")
+      if (error.status === 401 || parentId !== state.parents[0].id || pin !== "2468") return document.querySelector("#pin-error").classList.remove("hidden")
     }
+    selectedParentId = parentId
     parentUnlocked = true
+    sessionStorage.setItem("mealPlannerParentId", parentId)
     sessionStorage.setItem("parentUnlocked", "yes")
     sessionStorage.setItem("parentPin", pin)
     document.querySelector("#modal-root").innerHTML = ""
@@ -327,8 +378,7 @@ document.addEventListener("submit", async event => {
       return errorElement.classList.remove("hidden")
     }
     try {
-      const currentPin = sessionStorage.getItem("parentPin") || ""
-      await api("/pin", { method: "POST", headers: { "x-parent-pin": currentPin }, body: JSON.stringify({ newPin }) })
+      await api("/pin", { method: "POST", headers: parentAuthHeaders(), body: JSON.stringify({ newPin }) })
       sessionStorage.setItem("parentPin", newPin)
       event.target.reset()
       showToast("קוד ההורה שונה בהצלחה ✓")
@@ -353,6 +403,54 @@ document.addEventListener("submit", async event => {
     localStorage.setItem("mealPlannerChildId", id)
     input.value = ""
     await persistChildren()
+    return
+  }
+  if (event.target.id === "add-parent-form") {
+    const formData = new FormData(event.target)
+    const name = String(formData.get("parentName") || "").trim()
+    const parentPin = String(formData.get("parentPin") || "").trim()
+    const confirmParentPin = String(formData.get("confirmParentPin") || "").trim()
+    const errorElement = document.querySelector("#parents-error")
+    if (state.parents.some(parent => parent.name.toLowerCase() === name.toLowerCase())) {
+      errorElement.textContent = "כבר קיים הורה בשם הזה"
+      return errorElement.classList.remove("hidden")
+    }
+    if (!/^\d{4,8}$/.test(parentPin)) {
+      errorElement.textContent = "הקוד חייב להכיל 4 עד 8 ספרות"
+      return errorElement.classList.remove("hidden")
+    }
+    if (parentPin !== confirmParentPin) {
+      errorElement.textContent = "שני הקודים אינם זהים"
+      return errorElement.classList.remove("hidden")
+    }
+    try {
+      state = normalizeState(await api("/parents/add", { method: "POST", headers: parentAuthHeaders(), body: JSON.stringify({ name, pin: parentPin }) }))
+      saveLocal()
+      event.target.reset()
+      showToast("ההורה והקוד האישי נוספו ✓")
+      render()
+    } catch (error) {
+      errorElement.textContent = error.status === 401 ? "יש לצאת ולהיכנס מחדש לאזור ההורה" : error.message
+      errorElement.classList.remove("hidden")
+    }
+    return
+  }
+  if (event.target.id === "rename-parent-form") {
+    const name = String(new FormData(event.target).get("parentName") || "").trim()
+    const errorElement = document.querySelector("#parents-error")
+    if (state.parents.some(parent => parent.id !== selectedParentId && parent.name.toLowerCase() === name.toLowerCase())) {
+      errorElement.textContent = "כבר קיים הורה בשם הזה"
+      return errorElement.classList.remove("hidden")
+    }
+    try {
+      state = normalizeState(await api("/parents/rename", { method: "POST", headers: parentAuthHeaders(), body: JSON.stringify({ parentId: selectedParentId, name }) }))
+      saveLocal()
+      showToast("שם ההורה שונה ✓")
+      render()
+    } catch (error) {
+      errorElement.textContent = error.status === 401 ? "יש לצאת ולהיכנס מחדש לאזור ההורה" : error.message
+      errorElement.classList.remove("hidden")
+    }
     return
   }
   const category = event.target.dataset.addForm
